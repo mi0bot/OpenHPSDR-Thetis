@@ -25844,6 +25844,7 @@ namespace Thetis
             byte old_IOBoardMode = (Byte) DSPMode.LAST;
             byte timeout = 0;
             int status = 0;
+            const byte BUS_BUSY_TIMEOUT = 200;  // Reads have to wait for queued writes, a full queue takes around 120ms to send
 
             ioBoard = IOBoard.getIOBoard(this);
 
@@ -25852,7 +25853,7 @@ namespace Thetis
             while (0 != ioBoard.readRequest(IOBoard.Registers.HardwareVersion))
             {
                 await Task.Delay(1);
-                if (timeout++ >= 20) return;
+                if (timeout++ >= BUS_BUSY_TIMEOUT) return;
             }
 
             timeout = 0;
@@ -25916,7 +25917,7 @@ namespace Thetis
                             while (0 != ioBoard.readRequest(IOBoard.Registers.REG_INPUT_PINS))
                             {
                                 await Task.Delay(1);
-                                if (timeout++ >= 20) return;
+                                if (timeout++ >= BUS_BUSY_TIMEOUT) return;
                             }
 
                             timeout = 0;

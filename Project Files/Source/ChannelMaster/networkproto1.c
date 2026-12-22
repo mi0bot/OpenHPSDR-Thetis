@@ -900,15 +900,17 @@ void WriteMainLoop_HL2(char* bufp)
 		// so it is now sent at the same rate as everything else
 		C0 = (unsigned char)XmitBit;
 
-		if (0 != prn->i2c.delay)
+		// MI0BOT: Gap between I2C commands, counted in frames. It must stop at zero; if it keeps counting
+		//         down while the bus is idle, it wraps to +127 and blocks the queue for around 80ms
+		if (0 < prn->i2c.delay)
 		{
 			prn->i2c.delay--;
 		}
 
-		if ((0 >= --prn->i2c.delay) &&
+		if ((0 == prn->i2c.delay) &&
 			(prn->i2c.in_index != prn->i2c.out_index))
 		{
-			prn->i2c.delay = 5;
+			prn->i2c.delay = 3;
 
 			// The IN and OUT indexes are not the same, so there is data for transmission
 
