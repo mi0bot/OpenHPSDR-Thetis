@@ -25860,8 +25860,14 @@ namespace Thetis
             do
             {
                 await Task.Delay(1);
-                if (timeout++ >= 20) return;
-            } while (1 == ioBoard.readResponse());
+                status = ioBoard.readResponse();
+                if (1 != status) break;
+                if (timeout++ >= 20)
+                {
+                    ioBoard.cancelPendingRequest();
+                    return;
+                }
+            } while (true);
 
             if (ioBoard.hardwareVersion == (byte) IOBoard.HardwareVersion.Version_1)   // Expect to find version 1 of the IO board
             {
@@ -25884,6 +25890,7 @@ namespace Thetis
                     if (reset)
                     {
                         reset = false;
+                        ioBoard.resetFrequencyState();
                         ioBoard.writeRequest(IOBoard.Registers.REG_CONTROL, 1);
                         await Task.Delay(1);
                     }
@@ -25913,6 +25920,7 @@ namespace Thetis
                         case 7:
                         case 10:
                             // Read the input pins 
+                            timeout = 0;
                             while (0 != ioBoard.readRequest(IOBoard.Registers.REG_INPUT_PINS))
                             {
                                 await Task.Delay(1);
@@ -25924,8 +25932,13 @@ namespace Thetis
                             {
                                 await Task.Delay(1);
                                 status = ioBoard.readResponse();      // [3] Input pins, [2] Ant tuner, [1] Fault, [0] Major Version
-                                if (timeout++ >= 20) break;
-                            } while (1 == status);    
+                                if (1 != status) break;
+                                if (timeout++ >= 20)
+                                {
+                                    ioBoard.cancelPendingRequest();
+                                    break;
+                                }
+                            } while (true);    
 
                             if (status == 0)
                             {
@@ -25946,7 +25959,13 @@ namespace Thetis
 
                         case 8:
                         case 2: // Write current transmission frequency
-                            ioBoard.setFrequency(currentFreq);
+                            {
+                                bool freqUpdated = await ioBoard.setFrequencyAsync(currentFreq);
+                                if (!freqUpdated && ioBoard.ConsumeFrequencyFailureNotification())
+                                {
+                                    infoBar.Warning("I/O Board: TX frequency update failed");
+                                }
+                            }
                             break;
 
                         case 9:

@@ -34,6 +34,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include <VersionHelpers.h>
 #include "analyzer.h"
 #include "cmcomm.h"
+#include "hl2_i2c.h"
 
 #define MAX_ADC					(3)
 #define MAX_RX_STREAMS			(12)
@@ -41,9 +42,6 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #define MAX_AUDIO_STREAMS		(2)
 #define MAX_SYNC_RX             (2)
 #define CACHE_ALIGN __declspec (align(16))
-
-// MI0BOT: For I2C use on HL2
-#define MAX_I2C_QUEUE			(32)
 
 #define MAX_IN_SEQ_LOG			(40)
 #define MAX_IN_SEQ_SNAPSHOTS	(20)
@@ -107,6 +105,7 @@ typedef struct CACHE_ALIGN _radionet
 	CRITICAL_SECTION sndpkt;
 	CRITICAL_SECTION seqErrors;
 	CRITICAL_SECTION rcvpktp1;
+	CRITICAL_SECTION i2c_cs;
 	WSAEVENT hDataEvent;
 	WSANETWORKEVENTS wsaProcessEvents;
 
@@ -115,42 +114,7 @@ typedef struct CACHE_ALIGN _radionet
 	int swap_audio_channels;	    // MI0BOT: Control to swap the left and right audio channels send over P1
 
 
-	struct _i2c	// MI0BOT: I2C data structure for HL2
-	{
-#pragma pack(push, 1)
-		union
-		{
-			unsigned char i2c_control;
-			struct {
-				unsigned char ctrl_read : 1, // bit 00
-							  ctrl_stop : 1, // bit 01   
-						   ctrl_request : 1, // bit 02
-						     ctrl_error : 1, // bit 03
-					ctrl_read_available : 1, // bit 04
-					                    : 1, // bit 05
-					                    : 1, // bit 06
-					                    : 1; // bit 07
-			};
-		};
-#pragma pack(pop)
-
-#pragma pack(push, 1)
-		struct {
-			unsigned char bus;
-			unsigned char address;
-			unsigned char control;
-			unsigned char write_data;
-		} i2c_queue[MAX_I2C_QUEUE];
-#pragma pack(pop)
-
-		unsigned char in_index;
-		unsigned char out_index;
-		  signed char delay;
-
-		unsigned char returned_address;
-		unsigned char read_data[4];
-
-	} i2c;
+	hl2_i2c_t i2c;
 
 	// puresignal settings
 	int puresignal_run;
