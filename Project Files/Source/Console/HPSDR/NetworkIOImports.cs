@@ -404,6 +404,18 @@ namespace Thetis
         [DllImport("ChannelMaster.dll", CallingConvention = CallingConvention.Cdecl)]
         public static extern int I2CResponse(byte[] read_data);                                 // MI0BIT: I2C read response for HL2                               
 
+        [DllImport("ChannelMaster.dll", CallingConvention = CallingConvention.Cdecl)]
+        public static extern int I2CReadStart(int bus, int address, int control, out uint token); // MI0BOT: Token-owned I2C read start for HL2
+
+        [DllImport("ChannelMaster.dll", CallingConvention = CallingConvention.Cdecl)]
+        public static extern int I2CWriteStart(int bus, int address, int control, int data, out uint token); // MI0BOT: Token-owned I2C write start for HL2
+
+        [DllImport("ChannelMaster.dll", CallingConvention = CallingConvention.Cdecl)]
+        public static extern int I2CReadPoll(uint token, [Out] byte[] read_data);               // MI0BOT: Token-owned I2C read response poll for HL2
+
+        [DllImport("ChannelMaster.dll", CallingConvention = CallingConvention.Cdecl)]
+        public static extern int I2CReadCancel(uint token);                                     // MI0BOT: Cancel/release a token-owned I2C read for HL2
+
         //bandwdith monitoring
         [DllImport("ChannelMaster.dll", CallingConvention = CallingConvention.Cdecl)]
         public static extern double GetInboundBps();

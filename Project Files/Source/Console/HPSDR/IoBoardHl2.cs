@@ -88,8 +88,10 @@ namespace Thetis
         private static Console console;
 		public byte hardwareVersion { set;  get; } = 0;
 
+		private readonly object readLock = new object();
 		private byte[] registers = new byte[256];
 		private int lastReadRequest = 0;
+		private uint activeReadToken = 0;
 		private long currentFreq = 0;
 
 
@@ -128,57 +130,119 @@ namespace Thetis
 
         public byte readRequest(Registers readRequest)
 		{
-			byte returnCode = 0;
+			lock (readLock)
+			{
+				if (activeReadToken != 0)
+					return 0xff;
 
-            if (readRequest == Registers.HardwareVersion)
-			{
-                returnCode = (byte)NetworkIO.I2CReadInitiate(1, 0x41, 0);	// Hardware version is stored at a different address 
-			}																// in register 0
-			else
-			{
-                returnCode = (byte)NetworkIO.I2CReadInitiate(1, 0x1d, (int)readRequest);
+				uint token = 0;
+				int returnCode;
+
+				if (readRequest == Registers.HardwareVersion)
+				{
+					returnCode = NetworkIO.I2CReadStart(1, 0x41, 0, out token);	// Hardware version is stored at a different address 
+				}																// in register 0
+				else
+				{
+					returnCode = NetworkIO.I2CReadStart(1, 0x1d, (int)readRequest, out token);
+				}
+
+				if (returnCode == 0 && token != 0)
+				{
+					activeReadToken = token;
+					lastReadRequest = (int)readRequest;
+					return 0;
+				}
+
+				return (returnCode == 0) ? (byte)0xff : (byte)returnCode;
 			}
-
-			if (returnCode == 0)
-				lastReadRequest = (int) readRequest;
-
-			return returnCode;
         }
 
 		public byte readResponse()
 		{
 			byte[] read_data = new byte[4];
+			uint token;
+			int requestReg;
 
-            byte returnCode = (byte) NetworkIO.I2CResponse(read_data);
-
-			if( returnCode == 0)
+			lock (readLock)
 			{
-				if (lastReadRequest == (int)Registers.HardwareVersion)
+				token = activeReadToken;
+				requestReg = lastReadRequest;
+			}
+
+			if (token == 0)
+				return 0xff;
+
+			int returnCode = NetworkIO.I2CReadPoll(token, read_data);
+
+			if (returnCode == 0)
+			{
+				lock (readLock)
 				{
-                    hardwareVersion = read_data[3];
-                    hardwareVersion &= 0x0f;                    // We are only interested in the first nibble - the upper nibble can change
-                }
-				else
+					if (activeReadToken == token)
+					{
+						activeReadToken = 0;
+						if (requestReg == (int)Registers.HardwareVersion)
+						{
+							hardwareVersion = read_data[3];
+							hardwareVersion &= 0x0f;                    // We are only interested in the first nibble - the upper nibble can change
+						}
+						else if (requestReg >= 0 && requestReg + 3 < registers.Length)
+						{
+							registers[requestReg + 0] = read_data[3];
+							registers[requestReg + 1] = read_data[2];
+							registers[requestReg + 2] = read_data[1];
+							registers[requestReg + 3] = read_data[0];
+						}
+					}
+				}
+				return 0;
+			}
+
+			if (returnCode != 1)
+			{
+				lock (readLock)
 				{
-					registers[lastReadRequest+0] = read_data[3];
-					registers[lastReadRequest+1] = read_data[2];
-					registers[lastReadRequest+2] = read_data[1];
-					registers[lastReadRequest+3] = read_data[0];
+					if (activeReadToken == token)
+						activeReadToken = 0;
 				}
 			}
 
-			return returnCode;
+			return (byte)returnCode;
         }
+
+		public void cancelRead()
+		{
+			uint token;
+
+			lock (readLock)
+			{
+				token = activeReadToken;
+				activeReadToken = 0;
+			}
+
+			if (token != 0)
+			{
+				NetworkIO.I2CReadCancel(token);
+			}
+		}
+
 		public byte readRegister(Registers readRequest)
 		{
-			return registers[(int)readRequest];
+			lock (readLock)
+			{
+				return registers[(int)readRequest];
+			}
 		}
 
         public void writeRequest(Registers writeRequest, byte writeData)
         {
-			registers[(int) writeRequest] = writeData;
+			lock (readLock)
+			{
+				registers[(int)writeRequest] = writeData;
+			}
 
-            NetworkIO.I2CWrite(1, 0x1d, (int) writeRequest, writeData);
+            NetworkIO.I2CWrite(1, 0x1d, (int)writeRequest, writeData);
         }
 
 		public void setFrequency(long frequency)
