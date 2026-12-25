@@ -25692,12 +25692,70 @@ namespace Thetis
 
         private byte IOBoardAerialMode = 0;
         private byte IOBoardAerialPorts = 0;
-        private bool I2CPollingPause = false;
-        
-        public void SetI2CPollingPause( bool pause )
+        private readonly object i2cPollSync = new object();
+        private int i2cPollingPauseCount = 0;
+        private bool i2cPollTransactionActive = false;
+        private readonly ManualResetEventSlim i2cPollTransactionIdle = new ManualResetEventSlim(true);
+        private const int I2C_POLL_PAUSE_WAIT_MS = 250;
+        private const int I2C_READ_TIMEOUT_MS = 150;
+
+        private bool IsI2CPollingPaused
         {
-            I2CPollingPause = pause;
-            if (pause) Thread.Sleep(45);
+            get
+            {
+                lock (i2cPollSync)
+                {
+                    return i2cPollingPauseCount > 0;
+                }
+            }
+        }
+
+        private bool TryBeginPollerI2CTransaction()
+        {
+            lock (i2cPollSync)
+            {
+                if (i2cPollingPauseCount > 0)
+                    return false;
+
+                i2cPollTransactionActive = true;
+                i2cPollTransactionIdle.Reset();
+                return true;
+            }
+        }
+
+        private void EndPollerI2CTransaction()
+        {
+            lock (i2cPollSync)
+            {
+                i2cPollTransactionActive = false;
+                i2cPollTransactionIdle.Set();
+            }
+        }
+
+        public void SetI2CPollingPause(bool pause)
+        {
+            if (pause)
+            {
+                bool waitNeeded;
+                lock (i2cPollSync)
+                {
+                    i2cPollingPauseCount++;
+                    waitNeeded = i2cPollTransactionActive;
+                }
+
+                if (waitNeeded)
+                {
+                    i2cPollTransactionIdle.Wait(I2C_POLL_PAUSE_WAIT_MS);
+                }
+            }
+            else
+            {
+                lock (i2cPollSync)
+                {
+                    if (i2cPollingPauseCount > 0)
+                        i2cPollingPauseCount--;
+                }
+            }
         }
 
         public enum AutoTuneState
@@ -25833,37 +25891,98 @@ namespace Thetis
             return returnCode;
         }
 
+        private async Task<int> PollIOBoardReadAsync(IOBoard.Registers register)
+        {
+            while (!TryBeginPollerI2CTransaction())
+            {
+                if (!chkPower.Checked) return -1;
+                await Task.Delay(10);
+            }
+
+            bool initiated = false;
+            try
+            {
+                Stopwatch sw = Stopwatch.StartNew();
+                while (0 != ioBoard.readRequest(register))
+                {
+                    if (!chkPower.Checked || sw.ElapsedMilliseconds >= I2C_READ_TIMEOUT_MS)
+                    {
+                        return -1;
+                    }
+                    await Task.Delay(1);
+                }
+                initiated = true;
+
+                sw.Restart();
+                int status = 1;
+                do
+                {
+                    await Task.Delay(1);
+                    status = ioBoard.readResponse();
+                    if (!chkPower.Checked || sw.ElapsedMilliseconds >= I2C_READ_TIMEOUT_MS)
+                    {
+                        break;
+                    }
+                } while (1 == status);
+
+                if (1 == status)
+                {
+                    ioBoard.cancelRead();
+                    initiated = false;
+                    return -1;
+                }
+
+                initiated = false;
+                return status;
+            }
+            finally
+            {
+                if (initiated)
+                {
+                    ioBoard.cancelRead();
+                }
+                EndPollerI2CTransaction();
+            }
+        }
+
+        private async Task ExecutePollerI2CWriteAsync(Action writeAction)
+        {
+            while (!TryBeginPollerI2CTransaction())
+            {
+                if (!chkPower.Checked || !SetupForm.HL2IOBoardPresent) return;
+                await Task.Delay(10);
+            }
+
+            try
+            {
+                writeAction();
+            }
+            finally
+            {
+                EndPollerI2CTransaction();
+            }
+        }
+
         private IOBoard ioBoard = null;
         private async void UpdateIOBoard()
         {
             long currentFreq, lastFreq = 0;
-            byte readData = 0;
             byte state = 0;
             byte old_IOBoardAerialPorts = 0;
             byte old_IOBoardAerialMode = 0;
             byte old_IOBoardMode = (Byte) DSPMode.LAST;
-            byte timeout = 0;
             int status = 0;
 
             ioBoard = IOBoard.getIOBoard(this);
+            ioBoard.cancelRead();
 
             // Read the hardware revision on bus 2 at address 0x41, register 0
 
-            while (0 != ioBoard.readRequest(IOBoard.Registers.HardwareVersion))
-            {
-                await Task.Delay(1);
-                if (timeout++ >= 20) return;
-            }
+            status = await PollIOBoardReadAsync(IOBoard.Registers.HardwareVersion);
+            if (status != 0 && !chkPower.Checked)
+                return;
 
-            timeout = 0;
-
-            do
-            {
-                await Task.Delay(1);
-                if (timeout++ >= 20) return;
-            } while (1 == ioBoard.readResponse());
-
-            if (ioBoard.hardwareVersion == (byte) IOBoard.HardwareVersion.Version_1)   // Expect to find version 1 of the IO board
+            if (status == 0 && ioBoard.hardwareVersion == (byte) IOBoard.HardwareVersion.Version_1)   // Expect to find version 1 of the IO board
             {
                 if (!SetupForm.HL2IOBoardPresent)
                 {
@@ -25884,7 +26003,7 @@ namespace Thetis
                     if (reset)
                     {
                         reset = false;
-                        ioBoard.writeRequest(IOBoard.Registers.REG_CONTROL, 1);
+                        await ExecutePollerI2CWriteAsync(() => ioBoard.writeRequest(IOBoard.Registers.REG_CONTROL, 1));
                         await Task.Delay(1);
                     }
 
@@ -25903,8 +26022,9 @@ namespace Thetis
                         case 6: // Secondary receive selection
                             if (IOBoardAerialMode != old_IOBoardAerialMode)
                             {
-                                ioBoard.writeRequest(IOBoard.Registers.REG_RF_INPUTS, IOBoardAerialMode);
-                                old_IOBoardAerialMode = IOBoardAerialMode;
+                                byte aerialMode = IOBoardAerialMode;
+                                await ExecutePollerI2CWriteAsync(() => ioBoard.writeRequest(IOBoard.Registers.REG_RF_INPUTS, aerialMode));
+                                old_IOBoardAerialMode = aerialMode;
                             }
                             break;
 
@@ -25912,20 +26032,8 @@ namespace Thetis
                         case 4:
                         case 7:
                         case 10:
-                            // Read the input pins 
-                            while (0 != ioBoard.readRequest(IOBoard.Registers.REG_INPUT_PINS))
-                            {
-                                await Task.Delay(1);
-                                if (timeout++ >= 20) return;
-                            }
-
-                            timeout = 0;
-                            do
-                            {
-                                await Task.Delay(1);
-                                status = ioBoard.readResponse();      // [3] Input pins, [2] Ant tuner, [1] Fault, [0] Major Version
-                                if (timeout++ >= 20) break;
-                            } while (1 == status);    
+                            // Read the input pins ([3] Input pins, [2] Ant tuner, [1] Fault, [0] Major Version)
+                            status = await PollIOBoardReadAsync(IOBoard.Registers.REG_INPUT_PINS);
 
                             if (status == 0)
                             {
@@ -25946,15 +26054,19 @@ namespace Thetis
 
                         case 8:
                         case 2: // Write current transmission frequency
-                            ioBoard.setFrequency(currentFreq);
+                            {
+                                long txFreq = currentFreq;
+                                await ExecutePollerI2CWriteAsync(() => ioBoard.setFrequency(txFreq));
+                            }
                             break;
 
                         case 9:
                         case 5: // Aerial selection
                             if (IOBoardAerialPorts != old_IOBoardAerialPorts)
                             {
-                                ioBoard.writeRequest(IOBoard.Registers.REG_ANTENNA, IOBoardAerialPorts);
-                                old_IOBoardAerialPorts = IOBoardAerialPorts;
+                                byte aerialPorts = IOBoardAerialPorts;
+                                await ExecutePollerI2CWriteAsync(() => ioBoard.writeRequest(IOBoard.Registers.REG_ANTENNA, aerialPorts));
+                                old_IOBoardAerialPorts = aerialPorts;
                             }
                             break;
 
@@ -25972,8 +26084,9 @@ namespace Thetis
 
                             if (CurrentMode != old_IOBoardMode)
                             {
-                                ioBoard.writeRequest(IOBoard.Registers.REG_OP_MODE, CurrentMode);
-                                old_IOBoardMode = CurrentMode;
+                                byte opMode = CurrentMode;
+                                await ExecutePollerI2CWriteAsync(() => ioBoard.writeRequest(IOBoard.Registers.REG_OP_MODE, opMode));
+                                old_IOBoardMode = opMode;
                             }
                             break;
 
@@ -25988,7 +26101,7 @@ namespace Thetis
                     {
                         await Task.Delay(40);
                     }
-                    while (I2CPollingPause);
+                    while (IsI2CPollingPaused && chkPower.Checked && SetupForm.HL2IOBoardPresent);
                 }
             }
 

@@ -50,7 +50,11 @@ int StartAudioNative()
 	cm_asioStart(RadioProtocol);
 	if (RadioProtocol == USB)
 	{		
-		do { // once								
+		do { // once
+			EnterCriticalSection(&prn->i2cLock);
+			hl2_i2c_reset(&prn->i2c);
+			LeaveCriticalSection(&prn->i2cLock);
+
 			rc = SendStartToMetis();
 			if (rc != 0) {
 				printf("SendStart failed ...\n"); fflush(stdout);
@@ -110,6 +114,13 @@ void StopAudio()
 		fprintf(stderr, "Warning: IOThreadStop failed with rc=%d\n", rc);
 	}
 	printf("iothread stopped\n");   fflush(stdout);
+
+	if (prn != NULL)
+	{
+		EnterCriticalSection(&prn->i2cLock);
+		hl2_i2c_reset(&prn->i2c);
+		LeaveCriticalSection(&prn->i2cLock);
+	}
 
 	StopReadThread();
 	cm_asioStop();
@@ -1471,33 +1482,77 @@ void SetPttHang (int pttHang)
 	prn->tx[0].ptt_hang = pttHang;
 }
 
+PORT // MI0BOT: Starts a token-owned read of the I2C on the HL2
+int I2CReadStart(int bus, int address, int control, unsigned int* token)
+{
+	int return_code = -1;
+
+	if (prn == NULL || token == NULL)
+		return -1;
+
+	EnterCriticalSection(&prn->i2cLock);
+	return_code = hl2_i2c_read_start(&prn->i2c, bus, address, control, token);
+	LeaveCriticalSection(&prn->i2cLock);
+
+	return return_code;
+}
+
+PORT // MI0BOT: Starts a token-owned write of the I2C on the HL2 where a return is expected
+int I2CWriteStart(int bus, int address, int control, int data, unsigned int* token)
+{
+	int return_code = -1;
+
+	if (prn == NULL || token == NULL)
+		return -1;
+
+	EnterCriticalSection(&prn->i2cLock);
+	return_code = hl2_i2c_write_start(&prn->i2c, bus, address, control, data, token);
+	LeaveCriticalSection(&prn->i2cLock);
+
+	return return_code;
+}
+
+PORT // MI0BOT: Polls for a token-owned I2C response on the HL2
+int I2CReadPoll(unsigned int token, unsigned char* read_data)
+{
+	int return_code = -1;
+
+	if (prn == NULL || read_data == NULL)
+		return -1;
+
+	EnterCriticalSection(&prn->i2cLock);
+	return_code = hl2_i2c_read_poll(&prn->i2c, token, read_data);
+	LeaveCriticalSection(&prn->i2cLock);
+
+	return return_code;
+}
+
+PORT // MI0BOT: Cancels/releases a token-owned I2C request on timeout or abort
+int I2CReadCancel(unsigned int token)
+{
+	int return_code = -1;
+
+	if (prn == NULL)
+		return -1;
+
+	EnterCriticalSection(&prn->i2cLock);
+	return_code = hl2_i2c_read_cancel(&prn->i2c, token);
+	LeaveCriticalSection(&prn->i2cLock);
+
+	return return_code;
+}
+
 PORT // MI0BOT: Initialises for a read of the I2C on the HL2
 int I2CReadInitiate(int bus, int address, int control)
 {
 	int return_code = -1;
 
-	// Only read when a sequence of writes are not in progress
-	// This is true only when the IN and OUT indexes are the same
+	if (prn == NULL)
+		return -1;
 
-	if (prn->i2c.in_index == prn->i2c.out_index)
-	{
-		// Get the next free spot in the queue
-
-		unsigned char next = prn->i2c.in_index + 1 >= MAX_I2C_QUEUE ? 0 : prn->i2c.in_index + 1;
-
-		prn->i2c.i2c_queue[next].bus = bus;
-		prn->i2c.i2c_queue[next].address = address;
-		prn->i2c.i2c_queue[next].control = control;
-
-		prn->i2c.i2c_control = 0;	// Clear all the control bits
-		prn->i2c.ctrl_read = 1;
-		prn->i2c.ctrl_stop = 1;
-		prn->i2c.ctrl_request = 1;
-
-		prn->i2c.in_index = next;	// Move IN index on to start the transmission
-
-		return_code = 0;
-	}
+	EnterCriticalSection(&prn->i2cLock);
+	return_code = hl2_i2c_legacy_read_initiate(&prn->i2c, bus, address, control);
+	LeaveCriticalSection(&prn->i2cLock);
 
 	return return_code;
 }
@@ -1507,31 +1562,12 @@ int I2CWriteInitiate(int bus, int address, int control, int data)
 {
 	int return_code = -1;
 
-	if (0 == prn->i2c.ctrl_read)
-	{
-		// Only proceed if read is not in progress
+	if (prn == NULL)
+		return -1;
 
-		// Get the next index in the IN queue
-		unsigned char next = prn->i2c.in_index + 1 >= MAX_I2C_QUEUE ? 0 : prn->i2c.in_index + 1;
-
-		if (next != prn->i2c.out_index)
-		{
-			// Only proceed if the indexes are not the same, as that is the overflow condition
-
-			prn->i2c.i2c_queue[next].bus = bus;
-			prn->i2c.i2c_queue[next].address = address;
-			prn->i2c.i2c_queue[next].control = control;
-			prn->i2c.i2c_queue[next].write_data = data;
-
-			// We are expecting a response
-			prn->i2c.ctrl_request = 1;
-
-			// Move the index on to start the transmission
-			prn->i2c.in_index = next;
-
-			return_code = 0;
-		}
-	}
+	EnterCriticalSection(&prn->i2cLock);
+	return_code = hl2_i2c_legacy_write_initiate(&prn->i2c, bus, address, control, data);
+	LeaveCriticalSection(&prn->i2cLock);
 
 	return return_code;
 }
@@ -1541,28 +1577,12 @@ int I2CWrite(int bus, int address, int control, int data)
 {
 	int return_code = -1;
 
-	if (0 == prn->i2c.ctrl_read)
-	{
-		// Only proceed if read is not in progress
+	if (prn == NULL)
+		return -1;
 
-		// Get the next index in the IN queue
-		unsigned char next = prn->i2c.in_index + 1 >= MAX_I2C_QUEUE ? 0 : prn->i2c.in_index + 1;
-
-		if (next != prn->i2c.out_index)
-		{
-			// Only proceed if the indexs are not the same, as that is the overflow condition
-
-			prn->i2c.i2c_queue[next].bus = bus;
-			prn->i2c.i2c_queue[next].address = address;
-			prn->i2c.i2c_queue[next].control = control;
-			prn->i2c.i2c_queue[next].write_data = data;
-
-			// Move the index on to start the transmission
-			prn->i2c.in_index = next;
-
-			return_code = 0;
-		}
-	}
+	EnterCriticalSection(&prn->i2cLock);
+	return_code = hl2_i2c_write(&prn->i2c, bus, address, control, data);
+	LeaveCriticalSection(&prn->i2cLock);
 
 	return return_code;
 }
@@ -1570,23 +1590,14 @@ int I2CWrite(int bus, int address, int control, int data)
 PORT // MI0BOT: Handles the I2C responses for the HL2
 int I2CResponse(unsigned char* read_data)
 {
-	int return_code = 1;
+	int return_code = -1;
 
-	if (prn->i2c.ctrl_error)
-	{
-		return_code = -1;
-	}
-	else if (prn->i2c.ctrl_read_available)
-	{
-		prn->i2c.i2c_control = 0;
+	if (prn == NULL || read_data == NULL)
+		return -1;
 
-		read_data[0] = prn->i2c.read_data[0];
-		read_data[1] = prn->i2c.read_data[1];
-		read_data[2] = prn->i2c.read_data[2];
-		read_data[3] = prn->i2c.read_data[3];
-
-		return_code = 0;
-	}
+	EnterCriticalSection(&prn->i2cLock);
+	return_code = hl2_i2c_legacy_response(&prn->i2c, read_data);
+	LeaveCriticalSection(&prn->i2cLock);
 
 	return return_code;
 }
@@ -1623,15 +1634,7 @@ void create_rnet()
 		prn->cc_seq_no = 0;
 		prn->cc_seq_err = 0;
 
-		prn->i2c.i2c_control = 0;	// MI0BOT: HL2 I2C variables 
-		prn->i2c.returned_address = 0;
-		prn->i2c.read_data[0] = 0;
-		prn->i2c.read_data[1] = 0;
-		prn->i2c.read_data[2] = 0;
-		prn->i2c.read_data[3] = 0;
-		prn->i2c.in_index = 0;
-		prn->i2c.out_index = 0;
-		prn->i2c.delay = 0;
+		hl2_i2c_init(&prn->i2c);	// MI0BOT: HL2 I2C variables
 
 		prn->cw.mode_control = 0;
 		prn->cw.sidetone_level = 0;
@@ -1749,6 +1752,7 @@ void create_rnet()
 		(void)InitializeCriticalSectionAndSpinCount(&prn->sndpkt, 2500);
 		(void)InitializeCriticalSectionAndSpinCount(&prn->rcvpktp1, 2500);
 		(void)InitializeCriticalSectionAndSpinCount(&prn->seqErrors, 0); 
+		(void)InitializeCriticalSectionAndSpinCount(&prn->i2cLock, 2500);
 
 		switch (pcm->audioCodecId)
 		{
@@ -1807,6 +1811,7 @@ void destroy_rnet()
 	free(prn->ReadBufp);
 	clearSnapshots();
 	DeleteCriticalSection(&prn->seqErrors);
+	DeleteCriticalSection(&prn->i2cLock);
 	free(prn);
 	_aligned_free(prbpfilter);
 	_aligned_free(prbpfilter2);
