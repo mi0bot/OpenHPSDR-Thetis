@@ -25861,9 +25861,10 @@ namespace Thetis
             {
                 await Task.Delay(1);
                 if (timeout++ >= 20) return;
-            } while (1 == ioBoard.readResponse());
+                status = ioBoard.readResponse();
+            } while (1 == status);
 
-            if (ioBoard.hardwareVersion == (byte) IOBoard.HardwareVersion.Version_1)   // Expect to find version 1 of the IO board
+            if (status == 0 && ioBoard.hardwareVersion == (byte) IOBoard.HardwareVersion.Version_1)   // Expect to find version 1 of the IO board
             {
                 if (!SetupForm.HL2IOBoardPresent)
                 {
