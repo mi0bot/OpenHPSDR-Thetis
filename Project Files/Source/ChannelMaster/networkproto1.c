@@ -482,19 +482,9 @@ void MetisReadThreadMainLoop_HL2(void)
 
 							if (ControlBytesIn[0] & 0x80)
 							{
-								if (0x3f == prn->i2c.returned_address)
-								{
-									prn->i2c.ctrl_error = 1;
-								}
-								else
-								{
-									prn->i2c.read_data[0] = ControlBytesIn[1];
-									prn->i2c.read_data[1] = ControlBytesIn[2];
-									prn->i2c.read_data[2] = ControlBytesIn[3];
-									prn->i2c.read_data[3] = ControlBytesIn[4];
-							
-									prn->i2c.ctrl_read_available = 1;
-								}
+								EnterCriticalSection(&prn->i2c_cs);
+								hl2_i2c_process_rx_ack(&prn->i2c, ControlBytesIn);
+								LeaveCriticalSection(&prn->i2c_cs);
 							}
 							else
 							{
@@ -875,6 +865,7 @@ void WriteMainLoop_HL2(char* bufp)
 {
 	// now attempt to TX if there is a frame of data to send
 	int txframe;
+	int i2c_frame_ready;
 	unsigned char C0 = 0, C1 = 0, C2 = 0, C3 = 0, C4 = 0;
 	unsigned char CWMode;
 	char* txbptr;
@@ -900,53 +891,11 @@ void WriteMainLoop_HL2(char* bufp)
 		// so it is now sent at the same rate as everything else
 		C0 = (unsigned char)XmitBit;
 
-		if (0 != prn->i2c.delay)
-		{
-			prn->i2c.delay--;
-		}
+		EnterCriticalSection(&prn->i2c_cs);
+		i2c_frame_ready = hl2_i2c_build_tx_frame(&prn->i2c, (unsigned char)XmitBit, &C0, &C1, &C2, &C3, &C4);
+		LeaveCriticalSection(&prn->i2c_cs);
 
-		if ((0 >= --prn->i2c.delay) &&
-			(prn->i2c.in_index != prn->i2c.out_index))
-		{
-			prn->i2c.delay = 5;
-
-			// The IN and OUT indexes are not the same, so there is data for transmission
-
-			unsigned char next = prn->i2c.out_index + 1 >= MAX_I2C_QUEUE ? 0 : prn->i2c.out_index + 1;
-
-			if (0 == prn->i2c.i2c_queue[next].bus)
-			{
-				C0 |= (0x3c << 1) | (prn->i2c.ctrl_request << 7);    //I2C1 0x3c
-			}
-			else
-			{
-				C0 |= (0x3d << 1) | (prn->i2c.ctrl_request << 7);    //I2C1 0x3d
-			}
-
-			unsigned char address = prn->i2c.i2c_queue[next].address;
-
-			if (0x7f < address)
-			{
-				address = address >> 1;
-			}
-
-			C2 = 0x80 | address; // Stop request
-
-			if (prn->i2c.ctrl_read)
-			{
-				C1 = 0x07;
-			}
-			else
-			{
-				C1 = 0x06;
-			}
-
-			C3 = prn->i2c.i2c_queue[next].control;
-			C4 = prn->i2c.i2c_queue[next].write_data;
-
-			prn->i2c.out_index = next;
-		}
-		else
+		if (!i2c_frame_ready)
 		{
 			switch (out_control_idx)	// now m=pick the frame of control bytes
 			{

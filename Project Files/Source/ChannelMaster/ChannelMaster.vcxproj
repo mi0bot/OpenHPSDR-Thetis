@@ -218,6 +218,7 @@
     <ClInclude Include="cmbuffs.h" />
     <ClInclude Include="cmcomm.h" />
     <ClInclude Include="cmsetup.h" />
+    <ClInclude Include="hl2_i2c.h" />
     <ClInclude Include="ilv.h" />
     <ClInclude Include="ivac.h" />
     <ClInclude Include="nanotimer.h" />

@@ -1476,28 +1476,12 @@ int I2CReadInitiate(int bus, int address, int control)
 {
 	int return_code = -1;
 
-	// Only read when a sequence of writes are not in progress
-	// This is true only when the IN and OUT indexes are the same
+	if (prn == NULL)
+		return return_code;
 
-	if (prn->i2c.in_index == prn->i2c.out_index)
-	{
-		// Get the next free spot in the queue
-
-		unsigned char next = prn->i2c.in_index + 1 >= MAX_I2C_QUEUE ? 0 : prn->i2c.in_index + 1;
-
-		prn->i2c.i2c_queue[next].bus = bus;
-		prn->i2c.i2c_queue[next].address = address;
-		prn->i2c.i2c_queue[next].control = control;
-
-		prn->i2c.i2c_control = 0;	// Clear all the control bits
-		prn->i2c.ctrl_read = 1;
-		prn->i2c.ctrl_stop = 1;
-		prn->i2c.ctrl_request = 1;
-
-		prn->i2c.in_index = next;	// Move IN index on to start the transmission
-
-		return_code = 0;
-	}
+	EnterCriticalSection(&prn->i2c_cs);
+	return_code = hl2_i2c_read_initiate(&prn->i2c, bus, address, control);
+	LeaveCriticalSection(&prn->i2c_cs);
 
 	return return_code;
 }
@@ -1507,31 +1491,12 @@ int I2CWriteInitiate(int bus, int address, int control, int data)
 {
 	int return_code = -1;
 
-	if (0 == prn->i2c.ctrl_read)
-	{
-		// Only proceed if read is not in progress
+	if (prn == NULL)
+		return return_code;
 
-		// Get the next index in the IN queue
-		unsigned char next = prn->i2c.in_index + 1 >= MAX_I2C_QUEUE ? 0 : prn->i2c.in_index + 1;
-
-		if (next != prn->i2c.out_index)
-		{
-			// Only proceed if the indexes are not the same, as that is the overflow condition
-
-			prn->i2c.i2c_queue[next].bus = bus;
-			prn->i2c.i2c_queue[next].address = address;
-			prn->i2c.i2c_queue[next].control = control;
-			prn->i2c.i2c_queue[next].write_data = data;
-
-			// We are expecting a response
-			prn->i2c.ctrl_request = 1;
-
-			// Move the index on to start the transmission
-			prn->i2c.in_index = next;
-
-			return_code = 0;
-		}
-	}
+	EnterCriticalSection(&prn->i2c_cs);
+	return_code = hl2_i2c_write_initiate(&prn->i2c, bus, address, control, data);
+	LeaveCriticalSection(&prn->i2c_cs);
 
 	return return_code;
 }
@@ -1541,28 +1506,12 @@ int I2CWrite(int bus, int address, int control, int data)
 {
 	int return_code = -1;
 
-	if (0 == prn->i2c.ctrl_read)
-	{
-		// Only proceed if read is not in progress
+	if (prn == NULL)
+		return return_code;
 
-		// Get the next index in the IN queue
-		unsigned char next = prn->i2c.in_index + 1 >= MAX_I2C_QUEUE ? 0 : prn->i2c.in_index + 1;
-
-		if (next != prn->i2c.out_index)
-		{
-			// Only proceed if the indexs are not the same, as that is the overflow condition
-
-			prn->i2c.i2c_queue[next].bus = bus;
-			prn->i2c.i2c_queue[next].address = address;
-			prn->i2c.i2c_queue[next].control = control;
-			prn->i2c.i2c_queue[next].write_data = data;
-
-			// Move the index on to start the transmission
-			prn->i2c.in_index = next;
-
-			return_code = 0;
-		}
-	}
+	EnterCriticalSection(&prn->i2c_cs);
+	return_code = hl2_i2c_write(&prn->i2c, bus, address, control, data);
+	LeaveCriticalSection(&prn->i2c_cs);
 
 	return return_code;
 }
@@ -1570,25 +1519,52 @@ int I2CWrite(int bus, int address, int control, int data)
 PORT // MI0BOT: Handles the I2C responses for the HL2
 int I2CResponse(unsigned char* read_data)
 {
-	int return_code = 1;
+	int return_code = -1;
 
-	if (prn->i2c.ctrl_error)
-	{
-		return_code = -1;
-	}
-	else if (prn->i2c.ctrl_read_available)
-	{
-		prn->i2c.i2c_control = 0;
+	if (prn == NULL)
+		return return_code;
 
-		read_data[0] = prn->i2c.read_data[0];
-		read_data[1] = prn->i2c.read_data[1];
-		read_data[2] = prn->i2c.read_data[2];
-		read_data[3] = prn->i2c.read_data[3];
-
-		return_code = 0;
-	}
+	EnterCriticalSection(&prn->i2c_cs);
+	return_code = hl2_i2c_response(&prn->i2c, read_data);
+	LeaveCriticalSection(&prn->i2c_cs);
 
 	return return_code;
+}
+
+PORT // Cancel a pending HL2 I2C acknowledged request (e.g., on ACK timeout)
+void I2CCancelRequest(void)
+{
+	if (prn == NULL)
+		return;
+
+	EnterCriticalSection(&prn->i2c_cs);
+	hl2_i2c_cancel_request(&prn->i2c);
+	LeaveCriticalSection(&prn->i2c_cs);
+}
+
+PORT // Read HL2 I2C diagnostic counters
+void I2CGetStats(unsigned int* rejected_writes, unsigned int* ack_timeouts, unsigned int* busy_errors)
+{
+	if (prn == NULL)
+	{
+		hl2_i2c_get_stats(NULL, rejected_writes, ack_timeouts, busy_errors);
+		return;
+	}
+
+	EnterCriticalSection(&prn->i2c_cs);
+	hl2_i2c_get_stats(&prn->i2c, rejected_writes, ack_timeouts, busy_errors);
+	LeaveCriticalSection(&prn->i2c_cs);
+}
+
+PORT // Reset HL2 I2C diagnostic counters
+void I2CResetStats(void)
+{
+	if (prn == NULL)
+		return;
+
+	EnterCriticalSection(&prn->i2c_cs);
+	hl2_i2c_reset_stats(&prn->i2c);
+	LeaveCriticalSection(&prn->i2c_cs);
 }
 
 PORT
@@ -1623,15 +1599,7 @@ void create_rnet()
 		prn->cc_seq_no = 0;
 		prn->cc_seq_err = 0;
 
-		prn->i2c.i2c_control = 0;	// MI0BOT: HL2 I2C variables 
-		prn->i2c.returned_address = 0;
-		prn->i2c.read_data[0] = 0;
-		prn->i2c.read_data[1] = 0;
-		prn->i2c.read_data[2] = 0;
-		prn->i2c.read_data[3] = 0;
-		prn->i2c.in_index = 0;
-		prn->i2c.out_index = 0;
-		prn->i2c.delay = 0;
+		hl2_i2c_init(&prn->i2c);	// MI0BOT: HL2 I2C variables
 
 		prn->cw.mode_control = 0;
 		prn->cw.sidetone_level = 0;
@@ -1749,6 +1717,7 @@ void create_rnet()
 		(void)InitializeCriticalSectionAndSpinCount(&prn->sndpkt, 2500);
 		(void)InitializeCriticalSectionAndSpinCount(&prn->rcvpktp1, 2500);
 		(void)InitializeCriticalSectionAndSpinCount(&prn->seqErrors, 0); 
+		(void)InitializeCriticalSectionAndSpinCount(&prn->i2c_cs, 2500);
 
 		switch (pcm->audioCodecId)
 		{
@@ -1797,6 +1766,7 @@ void destroy_rnet()
 	DeleteCriticalSection(&prn->rcvpkt);
 	DeleteCriticalSection(&prn->sndpkt);
 	DeleteCriticalSection(&prn->rcvpktp1);
+	DeleteCriticalSection(&prn->i2c_cs);
 	if (prn->OutBufp != NULL)
 	    free(prn->OutBufp);
 	free(prn->TxReadBufp);

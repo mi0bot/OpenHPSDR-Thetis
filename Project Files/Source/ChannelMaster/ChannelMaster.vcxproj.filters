@@ -72,6 +72,9 @@
     <ClInclude Include="nanotimer.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="hl2_i2c.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="network.h">
       <Filter>Header Files</Filter>
     </ClInclude>

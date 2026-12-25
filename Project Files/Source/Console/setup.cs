@@ -21571,22 +21571,42 @@ namespace Thetis
 
             int bus = radI2C1.Checked ? 0 : 1;
             byte[] read_data = new byte[4];
-            int status;
+            int status = -1;
             int timeout = 0;
+            bool initiated = false;
 
             console.SetI2CPollingPause(true);
 
-            while (0 != NetworkIO.I2CReadInitiate(bus, (int) udI2CAddress.Value, (int) ((udI2CControl1.Value * 16) + udI2CControl0.Value)))
+            while (true)
             {
+                if (0 == NetworkIO.I2CReadInitiate(bus, (int) udI2CAddress.Value, (int) ((udI2CControl1.Value * 16) + udI2CControl0.Value)))
+                {
+                    initiated = true;
+                    break;
+                }
                 Thread.Sleep(1);
+                if (timeout++ >= 20)
+                {
+                    break;
+                }
             }
 
-            do
+            if (initiated)
             {
-                Thread.Sleep(1);
-                status = NetworkIO.I2CResponse(read_data);
-                if (timeout++ >= 20) break;
-            } while (1 == status);
+                timeout = 0;
+                do
+                {
+                    Thread.Sleep(1);
+                    status = NetworkIO.I2CResponse(read_data);
+                    if (1 != status) break;
+                    if (timeout++ >= 20)
+                    {
+                        NetworkIO.I2CCancelRequest();
+                        status = -1;
+                        break;
+                    }
+                } while (true);
+            }
 
             if (-1 == status)
             {
@@ -30192,27 +30212,39 @@ namespace Thetis
         private void ucOutPinsLedStripHF_Click(object sender, EventArgs e)
         {
             byte[] read_data = new byte[4];
-            int status = 0;
+            int status = -1;
             int timeout = 0;
+            bool initiated = false;
 
             if (HL2IOBoardPresent == true)
             {
                 console.SetI2CPollingPause(true);
 
-                while (0 != NetworkIO.I2CReadInitiate(1, 0x1d, 169))
+                while (true)
                 {
+                    if (0 == NetworkIO.I2CReadInitiate(1, 0x1d, 169))
+                    {
+                        initiated = true;
+                        break;
+                    }
                     Thread.Sleep(1);
                     if (timeout++ >= 20) break;
                 }
 
-                if (timeout < 20)
+                if (initiated)
                 {
+                    timeout = 0;
                     do
                     {
                         Thread.Sleep(1);
                         status = NetworkIO.I2CResponse(read_data);
-                        if (timeout++ >= 20) break;
-                    } while (1 == status);
+                        if (1 != status) break;
+                        if (timeout++ >= 20)
+                        {
+                            NetworkIO.I2CCancelRequest();
+                            break;
+                        }
+                    } while (true);
 
                     if (status == 0)
                         ucOutPinsLedStripHF.Bits = read_data[3];
