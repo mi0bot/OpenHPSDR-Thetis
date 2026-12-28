@@ -126,17 +126,17 @@ namespace Thetis
         }
 
 
-        public byte readRequest(Registers readRequest)
+        public int readRequest(Registers readRequest)
 		{
-			byte returnCode = 0;
+			int returnCode = 0;
 
             if (readRequest == Registers.HardwareVersion)
 			{
-                returnCode = (byte)NetworkIO.I2CReadInitiate(1, 0x41, 0);	// Hardware version is stored at a different address 
+                returnCode = NetworkIO.I2CReadInitiate(1, 0x41, 0);	// Hardware version is stored at a different address 
 			}																// in register 0
 			else
 			{
-                returnCode = (byte)NetworkIO.I2CReadInitiate(1, 0x1d, (int)readRequest);
+                returnCode = NetworkIO.I2CReadInitiate(1, 0x1d, (int)readRequest);
 			}
 
 			if (returnCode == 0)
@@ -145,11 +145,11 @@ namespace Thetis
 			return returnCode;
         }
 
-		public byte readResponse()
+		public int readResponse()
 		{
 			byte[] read_data = new byte[4];
 
-            byte returnCode = (byte) NetworkIO.I2CResponse(read_data);
+            int returnCode = NetworkIO.I2CResponse(read_data);
 
 			if( returnCode == 0)
 			{

@@ -1489,6 +1489,7 @@ int I2CReadInitiate(int bus, int address, int control)
 		prn->i2c.i2c_queue[next].address = address;
 		prn->i2c.i2c_queue[next].control = control;
 
+		prn->i2c.returned_address = 0;
 		prn->i2c.i2c_control = 0;	// Clear all the control bits
 		prn->i2c.ctrl_read = 1;
 		prn->i2c.ctrl_stop = 1;
@@ -1574,16 +1575,21 @@ int I2CResponse(unsigned char* read_data)
 
 	if (prn->i2c.ctrl_error)
 	{
+		prn->i2c.i2c_control = 0;
+
 		return_code = -1;
 	}
 	else if (prn->i2c.ctrl_read_available)
 	{
-		prn->i2c.i2c_control = 0;
+		if (read_data)
+		{
+			read_data[0] = prn->i2c.read_data[0];
+			read_data[1] = prn->i2c.read_data[1];
+			read_data[2] = prn->i2c.read_data[2];
+			read_data[3] = prn->i2c.read_data[3];
+		}
 
-		read_data[0] = prn->i2c.read_data[0];
-		read_data[1] = prn->i2c.read_data[1];
-		read_data[2] = prn->i2c.read_data[2];
-		read_data[3] = prn->i2c.read_data[3];
+		prn->i2c.i2c_control = 0;
 
 		return_code = 0;
 	}

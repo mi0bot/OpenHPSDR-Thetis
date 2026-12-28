@@ -482,8 +482,11 @@ void MetisReadThreadMainLoop_HL2(void)
 
 							if (ControlBytesIn[0] & 0x80)
 							{
+								prn->i2c.returned_address = (ControlBytesIn[0] >> 1) & 0x3f;
+
 								if (0x3f == prn->i2c.returned_address)
 								{
+									prn->i2c.ctrl_read_available = 0;
 									prn->i2c.ctrl_error = 1;
 								}
 								else
@@ -492,7 +495,8 @@ void MetisReadThreadMainLoop_HL2(void)
 									prn->i2c.read_data[1] = ControlBytesIn[2];
 									prn->i2c.read_data[2] = ControlBytesIn[3];
 									prn->i2c.read_data[3] = ControlBytesIn[4];
-							
+
+									prn->i2c.ctrl_error = 0;
 									prn->i2c.ctrl_read_available = 1;
 								}
 							}
