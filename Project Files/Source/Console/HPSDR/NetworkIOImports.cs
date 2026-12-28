@@ -404,6 +404,27 @@ namespace Thetis
         [DllImport("ChannelMaster.dll", CallingConvention = CallingConvention.Cdecl)]
         public static extern int I2CResponse(byte[] read_data);                                 // MI0BIT: I2C read response for HL2                               
 
+        [DllImport("ChannelMaster.dll", CallingConvention = CallingConvention.Cdecl)]
+        public static extern int I2CReadStart(int bus, int address, int control, out uint token); // MI0BOT: Token-owned I2C read start for HL2
+
+        [DllImport("ChannelMaster.dll", CallingConvention = CallingConvention.Cdecl)]
+        public static extern int I2CWriteStart(int bus, int address, int control, int data, out uint token); // MI0BOT: Token-owned I2C write start for HL2
+
+        [DllImport("ChannelMaster.dll", CallingConvention = CallingConvention.Cdecl)]
+        public static extern int I2CReadPoll(uint token, [Out] byte[] read_data);               // MI0BOT: Token-owned I2C read response poll for HL2
+
+        [DllImport("ChannelMaster.dll", CallingConvention = CallingConvention.Cdecl)]
+        public static extern int I2CReadCancel(uint token);                                     // MI0BOT: Cancel/release a token-owned I2C read for HL2
+
+        [DllImport("ChannelMaster.dll", CallingConvention = CallingConvention.Cdecl)]
+        public static extern void I2CCancelRequest();                                           // MI0BOT: Cancel a timed-out legacy (untokenized) I2C request for HL2
+
+        [DllImport("ChannelMaster.dll", CallingConvention = CallingConvention.Cdecl)]
+        public static extern void I2CGetStats(out uint rejected_writes, out uint ack_timeouts, out uint busy_errors); // MI0BOT: I2C diagnostic counters for HL2
+
+        [DllImport("ChannelMaster.dll", CallingConvention = CallingConvention.Cdecl)]
+        public static extern void I2CResetStats();                                              // MI0BOT: Reset I2C diagnostic counters for HL2
+
         //bandwdith monitoring
         [DllImport("ChannelMaster.dll", CallingConvention = CallingConvention.Cdecl)]
         public static extern double GetInboundBps();
