@@ -25963,6 +25963,31 @@ namespace Thetis
             }
         }
 
+        // Acknowledged, retried TX frequency update, run as a single poller transaction so Setup's pause covers it
+        private async Task UpdateIOBoardFrequencyAsync(long frequency)
+        {
+            while (!TryBeginPollerI2CTransaction())
+            {
+                if (!chkPower.Checked || !SetupForm.HL2IOBoardPresent) return;
+                await Task.Delay(10);
+            }
+
+            bool freqUpdated;
+            try
+            {
+                freqUpdated = await ioBoard.setFrequencyAsync(frequency);
+            }
+            finally
+            {
+                EndPollerI2CTransaction();
+            }
+
+            if (!freqUpdated && ioBoard.ConsumeFrequencyFailureNotification())
+            {
+                infoBar.Warning("I/O Board: TX frequency update failed");
+            }
+        }
+
         private IOBoard ioBoard = null;
         private async void UpdateIOBoard()
         {
@@ -26003,6 +26028,7 @@ namespace Thetis
                     if (reset)
                     {
                         reset = false;
+                        ioBoard.resetFrequencyState();
                         await ExecutePollerI2CWriteAsync(() => ioBoard.writeRequest(IOBoard.Registers.REG_CONTROL, 1));
                         await Task.Delay(1);
                     }
@@ -26054,10 +26080,7 @@ namespace Thetis
 
                         case 8:
                         case 2: // Write current transmission frequency
-                            {
-                                long txFreq = currentFreq;
-                                await ExecutePollerI2CWriteAsync(() => ioBoard.setFrequency(txFreq));
-                            }
+                            await UpdateIOBoardFrequencyAsync(currentFreq);
                             break;
 
                         case 9:

@@ -1602,6 +1602,42 @@ int I2CResponse(unsigned char* read_data)
 	return return_code;
 }
 
+PORT // MI0BOT: Cancel a pending legacy (untokenized) HL2 I2C request, e.g. on ACK timeout
+void I2CCancelRequest(void)
+{
+	if (prn == NULL)
+		return;
+
+	EnterCriticalSection(&prn->i2cLock);
+	hl2_i2c_legacy_cancel(&prn->i2c);
+	LeaveCriticalSection(&prn->i2cLock);
+}
+
+PORT // MI0BOT: Read HL2 I2C diagnostic counters
+void I2CGetStats(unsigned int* rejected_writes, unsigned int* ack_timeouts, unsigned int* busy_errors)
+{
+	if (prn == NULL)
+	{
+		hl2_i2c_get_stats(NULL, rejected_writes, ack_timeouts, busy_errors);
+		return;
+	}
+
+	EnterCriticalSection(&prn->i2cLock);
+	hl2_i2c_get_stats(&prn->i2c, rejected_writes, ack_timeouts, busy_errors);
+	LeaveCriticalSection(&prn->i2cLock);
+}
+
+PORT // MI0BOT: Reset HL2 I2C diagnostic counters
+void I2CResetStats(void)
+{
+	if (prn == NULL)
+		return;
+
+	EnterCriticalSection(&prn->i2cLock);
+	hl2_i2c_reset_stats(&prn->i2c);
+	LeaveCriticalSection(&prn->i2cLock);
+}
+
 PORT
 void create_rnet() 
 {

@@ -175,14 +175,17 @@ void hl2_i2c_init(hl2_i2c_t* i2c)
 void hl2_i2c_reset(hl2_i2c_t* i2c)
 {
 	unsigned int preserved_next_token;
+	hl2_i2c_stats_t preserved_stats;
 	if (!i2c)
 		return;
 
 	/* Preserve monotonically increasing token sequence across resets so
 	 * stale tokens held by callers from a prior session never collide. */
 	preserved_next_token = (i2c->next_token != 0u) ? i2c->next_token : 1u;
+	preserved_stats = i2c->stats;
 	memset(i2c, 0, sizeof(*i2c));
 	i2c->next_token = preserved_next_token;
+	i2c->stats = preserved_stats;
 	i2c->wire_state = HL2_I2C_WIRE_IDLE;
 }
 
@@ -193,7 +196,10 @@ int hl2_i2c_read_start(hl2_i2c_t* i2c, int bus, int address, int control, unsign
 
 int hl2_i2c_write_start(hl2_i2c_t* i2c, int bus, int address, int control, int data, unsigned int* out_token)
 {
-	return hl2_i2c_enqueue_acked(i2c, bus, address, control, data, 0u, out_token);
+	int return_code = hl2_i2c_enqueue_acked(i2c, bus, address, control, data, 0u, out_token);
+	if (return_code != 0 && i2c)
+		i2c->stats.rejected_writes++;
+	return return_code;
 }
 
 int hl2_i2c_write(hl2_i2c_t* i2c, int bus, int address, int control, int data)
@@ -202,10 +208,12 @@ int hl2_i2c_write(hl2_i2c_t* i2c, int bus, int address, int control, int data)
 
 	if (!i2c)
 		return -1;
-	if (hl2_i2c_validate_bus_addr(bus, address) != 0)
+	if (hl2_i2c_validate_bus_addr(bus, address) != 0 ||
+		i2c->queue_count >= HL2_I2C_QUEUE_SIZE)
+	{
+		i2c->stats.rejected_writes++;
 		return -1;
-	if (i2c->queue_count >= HL2_I2C_QUEUE_SIZE)
-		return -1;
+	}
 
 	op.token = 0u;
 	op.bus = (unsigned char)bus;
@@ -264,10 +272,12 @@ int hl2_i2c_read_cancel(hl2_i2c_t* i2c, unsigned int token)
 
 	if (tx->state == HL2_I2C_TX_QUEUED)
 	{
+		i2c->stats.ack_timeouts++;
 		hl2_i2c_remove_queued_token(i2c, token);
 	}
 	else if (tx->state == HL2_I2C_TX_IN_FLIGHT)
 	{
+		i2c->stats.ack_timeouts++;
 		if (i2c->wire_state == HL2_I2C_WIRE_IN_FLIGHT && i2c->wire_token == token)
 		{
 			i2c->wire_state = HL2_I2C_WIRE_DRAINING_ORPHAN;
@@ -327,7 +337,10 @@ int hl2_i2c_legacy_write_initiate(hl2_i2c_t* i2c, int bus, int address, int cont
 	hl2_i2c_reclaim_expired_legacy(i2c);
 
 	if (i2c->legacy_token != 0u || hl2_i2c_has_active_transaction(i2c))
+	{
+		i2c->stats.rejected_writes++;
 		return -1;
+	}
 
 	if (hl2_i2c_write_start(i2c, bus, address, control, data, &token) != 0)
 		return -1;
@@ -345,6 +358,32 @@ int hl2_i2c_legacy_response(hl2_i2c_t* i2c, unsigned char read_data[4])
 		return -1;
 
 	return hl2_i2c_read_poll(i2c, i2c->legacy_token, read_data);
+}
+
+int hl2_i2c_legacy_cancel(hl2_i2c_t* i2c)
+{
+	if (!i2c || i2c->legacy_token == 0u)
+		return -1;
+
+	return hl2_i2c_read_cancel(i2c, i2c->legacy_token);
+}
+
+void hl2_i2c_get_stats(
+	const hl2_i2c_t* i2c,
+	unsigned int* rejected_writes,
+	unsigned int* ack_timeouts,
+	unsigned int* busy_errors)
+{
+	if (rejected_writes) *rejected_writes = i2c ? i2c->stats.rejected_writes : 0u;
+	if (ack_timeouts) *ack_timeouts = i2c ? i2c->stats.ack_timeouts : 0u;
+	if (busy_errors) *busy_errors = i2c ? i2c->stats.busy_errors : 0u;
+}
+
+void hl2_i2c_reset_stats(hl2_i2c_t* i2c)
+{
+	if (!i2c)
+		return;
+	memset(&i2c->stats, 0, sizeof(i2c->stats));
 }
 
 int hl2_i2c_build_tx_frame(
@@ -384,6 +423,7 @@ int hl2_i2c_build_tx_frame(
 			if (tx && tx->state == HL2_I2C_TX_IN_FLIGHT)
 			{
 				tx->state = HL2_I2C_TX_TIMEOUT;
+				i2c->stats.ack_timeouts++;
 			}
 			i2c->wire_token = 0u;
 			i2c->wire_state = HL2_I2C_WIRE_DRAINING_ORPHAN;
@@ -435,15 +475,40 @@ int hl2_i2c_build_tx_frame(
 		i2c->wire_state = HL2_I2C_WIRE_IN_FLIGHT;
 		i2c->wire_token = op.token;
 		i2c->wire_expected_raddr = bus_addr;
+		i2c->wire_is_read = op.is_read;
+		i2c->wire_sent[0] = *c1;
+		i2c->wire_sent[1] = *c2;
+		i2c->wire_sent[2] = *c3;
+		i2c->wire_sent[3] = *c4;
 		i2c->wire_timer_frames = HL2_I2C_IN_FLIGHT_TIMEOUT_FRAMES;
 	}
 
 	return 1;
 }
 
+/* Does this reply belong to the request currently (or last) on the wire?
+ * A read reply carries register data, so only RADDR can be checked. A write ACK echoes C1..C4,
+ * and a 0x3F busy/error reply echoes the rejected request (C4 is not significant for reads). */
+static int hl2_i2c_reply_matches_wire(const hl2_i2c_t* i2c, unsigned char returned_addr, const unsigned char control_bytes_in[5])
+{
+	if (returned_addr != 0x3fu)
+	{
+		if (returned_addr != i2c->wire_expected_raddr)
+			return 0;
+		if (i2c->wire_is_read)
+			return 1;
+	}
+
+	return control_bytes_in[1] == i2c->wire_sent[0] &&
+		control_bytes_in[2] == i2c->wire_sent[1] &&
+		control_bytes_in[3] == i2c->wire_sent[2] &&
+		(i2c->wire_is_read || control_bytes_in[4] == i2c->wire_sent[3]);
+}
+
 void hl2_i2c_handle_rx_frame(hl2_i2c_t* i2c, const unsigned char control_bytes_in[5])
 {
 	unsigned char returned_addr;
+	hl2_i2c_transaction_t* tx;
 
 	if (!i2c || !control_bytes_in)
 		return;
@@ -457,7 +522,7 @@ void hl2_i2c_handle_rx_frame(hl2_i2c_t* i2c, const unsigned char control_bytes_i
 	if (i2c->wire_state == HL2_I2C_WIRE_DRAINING_ORPHAN)
 	{
 		/* Absorb and discard a late reply for the cancelled/timed-out request. */
-		if (returned_addr == i2c->wire_expected_raddr || returned_addr == 0x3fu)
+		if (hl2_i2c_reply_matches_wire(i2c, returned_addr, control_bytes_in))
 		{
 			i2c->wire_state = HL2_I2C_WIRE_IDLE;
 			i2c->wire_token = 0u;
@@ -473,24 +538,19 @@ void hl2_i2c_handle_rx_frame(hl2_i2c_t* i2c, const unsigned char control_bytes_i
 		return;
 	}
 
-	if (returned_addr == 0x3fu)
+	/* Reply to some other (stale) request: keep waiting for ours. */
+	if (!hl2_i2c_reply_matches_wire(i2c, returned_addr, control_bytes_in))
+		return;
+
+	tx = hl2_i2c_find_tx(i2c, i2c->wire_token);
+	if (tx && tx->state == HL2_I2C_TX_IN_FLIGHT)
 	{
-		hl2_i2c_transaction_t* tx = hl2_i2c_find_tx(i2c, i2c->wire_token);
-		if (tx && tx->state == HL2_I2C_TX_IN_FLIGHT)
+		if (returned_addr == 0x3fu)
 		{
 			tx->state = HL2_I2C_TX_ERROR;
+			i2c->stats.busy_errors++;
 		}
-		i2c->wire_state = HL2_I2C_WIRE_IDLE;
-		i2c->wire_token = 0u;
-		i2c->wire_expected_raddr = 0u;
-		i2c->wire_timer_frames = 0u;
-		return;
-	}
-
-	if (returned_addr == i2c->wire_expected_raddr)
-	{
-		hl2_i2c_transaction_t* tx = hl2_i2c_find_tx(i2c, i2c->wire_token);
-		if (tx && tx->state == HL2_I2C_TX_IN_FLIGHT)
+		else
 		{
 			tx->read_data[0] = control_bytes_in[1];
 			tx->read_data[1] = control_bytes_in[2];
@@ -498,9 +558,9 @@ void hl2_i2c_handle_rx_frame(hl2_i2c_t* i2c, const unsigned char control_bytes_i
 			tx->read_data[3] = control_bytes_in[4];
 			tx->state = HL2_I2C_TX_READY;
 		}
-		i2c->wire_state = HL2_I2C_WIRE_IDLE;
-		i2c->wire_token = 0u;
-		i2c->wire_expected_raddr = 0u;
-		i2c->wire_timer_frames = 0u;
 	}
+	i2c->wire_state = HL2_I2C_WIRE_IDLE;
+	i2c->wire_token = 0u;
+	i2c->wire_expected_raddr = 0u;
+	i2c->wire_timer_frames = 0u;
 }

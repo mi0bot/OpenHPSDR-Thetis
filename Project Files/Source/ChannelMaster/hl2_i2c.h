@@ -55,6 +55,14 @@ typedef struct _hl2_i2c_transaction
 	unsigned char read_data[4];
 } hl2_i2c_transaction_t;
 
+/* Diagnostic counters (survive hl2_i2c_reset; cleared by hl2_i2c_reset_stats). */
+typedef struct _hl2_i2c_stats
+{
+	unsigned int rejected_writes;
+	unsigned int ack_timeouts;
+	unsigned int busy_errors;
+} hl2_i2c_stats_t;
+
 typedef struct _hl2_i2c
 {
 	hl2_i2c_op_t queue[HL2_I2C_QUEUE_SIZE];
@@ -70,8 +78,12 @@ typedef struct _hl2_i2c
 	int wire_state;
 	unsigned int wire_token;
 	unsigned char wire_expected_raddr;
+	unsigned char wire_is_read;
+	unsigned char wire_sent[4];	/* C1..C4 of the outstanding RQST, echoed by write ACKs and 0x3F replies */
 	unsigned int wire_timer_frames;
 	unsigned char returned_address;
+
+	hl2_i2c_stats_t stats;
 } hl2_i2c_t;
 
 void hl2_i2c_init(hl2_i2c_t* i2c);
@@ -94,10 +106,21 @@ int hl2_i2c_read_cancel(hl2_i2c_t* i2c, unsigned int token);
 int hl2_i2c_legacy_read_initiate(hl2_i2c_t* i2c, int bus, int address, int control);
 int hl2_i2c_legacy_write_initiate(hl2_i2c_t* i2c, int bus, int address, int control, int data);
 int hl2_i2c_legacy_response(hl2_i2c_t* i2c, unsigned char read_data[4]);
+int hl2_i2c_legacy_cancel(hl2_i2c_t* i2c);
+
+/* Diagnostics. */
+void hl2_i2c_get_stats(
+	const hl2_i2c_t* i2c,
+	unsigned int* rejected_writes,
+	unsigned int* ack_timeouts,
+	unsigned int* busy_errors);
+void hl2_i2c_reset_stats(hl2_i2c_t* i2c);
 
 /* Protocol 1 HL2 TX/RX hooks.
  * - hl2_i2c_build_tx_frame returns 1 if C0..C4 were populated with an I2C command, 0 otherwise.
  * - hl2_i2c_handle_rx_frame processes an inbound ControlBytesIn[5] frame (ignores ACK==0 frames).
+ *   Write ACKs must echo the exact C1..C4 that was sent, and 0x3F replies must echo the
+ *   outstanding request, so a stale reply can never complete or fail a later request.
  */
 int hl2_i2c_build_tx_frame(
 	hl2_i2c_t* i2c,
