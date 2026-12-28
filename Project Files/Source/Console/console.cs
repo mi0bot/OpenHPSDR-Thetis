@@ -25696,8 +25696,8 @@ namespace Thetis
         private int i2cPollingPauseCount = 0;
         private bool i2cPollTransactionActive = false;
         private readonly ManualResetEventSlim i2cPollTransactionIdle = new ManualResetEventSlim(true);
-        private const int I2C_POLL_PAUSE_WAIT_MS = 250;
-        private const int I2C_READ_TIMEOUT_MS = 150;
+        private const int I2C_POLL_PAUSE_WAIT_MS = 350;   // Must exceed I2C_READ_TIMEOUT_MS so a pause outlasts a read in progress
+        private const int I2C_READ_TIMEOUT_MS = 250;      // Reads wait behind queued writes, a full queue takes around 126ms to send
 
         private bool IsI2CPollingPaused
         {
