@@ -21557,6 +21557,60 @@ namespace Thetis
             console.LinkCTUNonVFOSync = chkVFOSyncLinksCTUN.Checked;
         }
         
+        private const int HL2_I2C_READ_TIMEOUT_MS = 200;
+
+        // MI0BOT: Synchronized, token-owned HL2 I2C read helper
+        private int PerformHL2I2CRead(int bus, int address, int control, byte[] read_data)
+        {
+            uint token = 0;
+            bool initiated = false;
+            int status = -1;
+
+            console.SetI2CPollingPause(true);
+            try
+            {
+                Stopwatch sw = Stopwatch.StartNew();
+                while (0 != NetworkIO.I2CReadStart(bus, address, control, out token))
+                {
+                    if (!console.PowerOn || sw.ElapsedMilliseconds >= HL2_I2C_READ_TIMEOUT_MS)
+                    {
+                        return -1;
+                    }
+                    Thread.Sleep(1);
+                }
+                initiated = true;
+
+                sw.Restart();
+                do
+                {
+                    Thread.Sleep(1);
+                    status = NetworkIO.I2CReadPoll(token, read_data);
+                    if (!console.PowerOn || sw.ElapsedMilliseconds >= HL2_I2C_READ_TIMEOUT_MS)
+                    {
+                        break;
+                    }
+                } while (1 == status);
+
+                if (1 == status)
+                {
+                    NetworkIO.I2CReadCancel(token);
+                    initiated = false;
+                    return -1;
+                }
+
+                initiated = false;
+                return status;
+            }
+            finally
+            {
+                if (initiated && token != 0)
+                {
+                    NetworkIO.I2CReadCancel(token);
+                }
+                console.SetI2CPollingPause(false);
+            }
+        }
+
         // MI0BOT: HL2 access to I2C bus
         private void btnI2CRead_MouseDown(object sender, MouseEventArgs e)
         {
@@ -21571,24 +21625,10 @@ namespace Thetis
 
             int bus = radI2C1.Checked ? 0 : 1;
             byte[] read_data = new byte[4];
-            int status;
-            int timeout = 0;
+            int controlReg = (int)((udI2CControl1.Value * 16) + udI2CControl0.Value);
+            int status = PerformHL2I2CRead(bus, (int)udI2CAddress.Value, controlReg, read_data);
 
-            console.SetI2CPollingPause(true);
-
-            while (0 != NetworkIO.I2CReadInitiate(bus, (int) udI2CAddress.Value, (int) ((udI2CControl1.Value * 16) + udI2CControl0.Value)))
-            {
-                Thread.Sleep(1);
-            }
-
-            do
-            {
-                Thread.Sleep(1);
-                status = NetworkIO.I2CResponse(read_data);
-                if (timeout++ >= 20) break;
-            } while (1 == status);
-
-            if (-1 == status)
+            if (0 != status)
             {
                 txtI2CByte0.Text = "or";
                 txtI2CByte1.Text = "Err";
@@ -21617,8 +21657,6 @@ namespace Thetis
                 txtI2CByte2.Text = byte2.ToString("X2");
                 txtI2CByte3.Text = byte3.ToString("X2");
             }
-
-            console.SetI2CPollingPause(false);
         }
 
         // MI0BOT: HL2 access to I2C bus
@@ -21634,19 +21672,23 @@ namespace Thetis
             }
 
             console.SetI2CPollingPause(true);
-
-            int bus = radI2C1.Checked ? 0 : 1;
-
-            int controlReg = (int)((udI2CControl1.Value * 16) + udI2CControl0.Value);
-
-            NetworkIO.I2CWrite(bus, (int)udI2CAddress.Value, controlReg, (int) udI2CWriteData.Value);
-
-            if (controlReg == 169)
+            try
             {
-                ucOutPinsLedStripHF_Click(sender, e);
-            }
+                int bus = radI2C1.Checked ? 0 : 1;
 
-            console.SetI2CPollingPause(false);
+                int controlReg = (int)((udI2CControl1.Value * 16) + udI2CControl0.Value);
+
+                NetworkIO.I2CWrite(bus, (int)udI2CAddress.Value, controlReg, (int)udI2CWriteData.Value);
+
+                if (controlReg == 169)
+                {
+                    ucOutPinsLedStripHF_Click(sender, e);
+                }
+            }
+            finally
+            {
+                console.SetI2CPollingPause(false);
+            }
         }
 
         // MI0BOT: HL2 access to I2C bus
@@ -21766,36 +21808,40 @@ namespace Thetis
                 }
 
                 console.SetI2CPollingPause(true);
-
-                for (int i = 0; i < registerData.Length; i += 2)
+                try
                 {
-                    do
+                    for (int i = 0; i < registerData.Length; i += 2)
                     {
-                        status = NetworkIO.I2CWrite(0, 0xd4, (int)registerData[i], registerData[i + 1]);
-                        if (Timeout++ >= 50) break;
-                        await Task.Delay(1);
-                    } while (status != 0);
+                        do
+                        {
+                            status = NetworkIO.I2CWrite(0, 0xd4, (int)registerData[i], registerData[i + 1]);
+                            if (Timeout++ >= 50) break;
+                            await Task.Delay(1);
+                        } while (status != 0);
 
-                    if (50 <= Timeout)
-                    {
-                        MessageBox.Show("IC2 timed out.",
-                            "IC2 Fail",
-                            MessageBoxButtons.OK,
-                            MessageBoxIcon.Hand);
-                        break;
-                    }
+                        if (50 <= Timeout)
+                        {
+                            MessageBox.Show("IC2 timed out.",
+                                "IC2 Fail",
+                                MessageBoxButtons.OK,
+                                MessageBoxIcon.Hand);
+                            break;
+                        }
 
-                    if (status == -1)
-                    {
-                        MessageBox.Show("IC2 write failed.",
-                            "IC2 Fail",
-                            MessageBoxButtons.OK,
-                            MessageBoxIcon.Hand);
-                        break;
+                        if (status == -1)
+                        {
+                            MessageBox.Show("IC2 write failed.",
+                                "IC2 Fail",
+                                MessageBoxButtons.OK,
+                                MessageBoxIcon.Hand);
+                            break;
+                        }
                     }
                 }
-
-                console.SetI2CPollingPause(false);
+                finally
+                {
+                    console.SetI2CPollingPause(false);
+                }
             }
         }
 
@@ -30192,39 +30238,18 @@ namespace Thetis
         private void ucOutPinsLedStripHF_Click(object sender, EventArgs e)
         {
             byte[] read_data = new byte[4];
-            int status = 0;
-            int timeout = 0;
 
-            if (HL2IOBoardPresent == true)
+            if (HL2IOBoardPresent == true && console.PowerOn)
             {
-                console.SetI2CPollingPause(true);
-
-                while (0 != NetworkIO.I2CReadInitiate(1, 0x1d, 169))
-                {
-                    Thread.Sleep(1);
-                    if (timeout++ >= 20) break;
-                }
-
-                if (timeout < 20)
-                {
-                    do
-                    {
-                        Thread.Sleep(1);
-                        status = NetworkIO.I2CResponse(read_data);
-                        if (timeout++ >= 20) break;
-                    } while (1 == status);
-
-                    if (status == 0)
-                        ucOutPinsLedStripHF.Bits = read_data[3];
-                }
-
-                console.SetI2CPollingPause(false);
+                int status = PerformHL2I2CRead(1, 0x1d, 169, read_data);
+                if (status == 0)
+                    ucOutPinsLedStripHF.Bits = read_data[3];
             }
         }
 
         private void ucOutPinsLedStripHF_MouseDown(object sender, MouseEventArgs e)
         {
-            if (HL2IOBoardPresent == true)
+            if (HL2IOBoardPresent == true && console.PowerOn)
             {
                 if (chkIOPinControl.Checked)
                 {
@@ -30232,12 +30257,15 @@ namespace Thetis
                     byte mask = (byte)(1 << bit);
 
                     console.SetI2CPollingPause(true);
-
-                    NetworkIO.I2CWrite(1, 0x1d, 169, ucOutPinsLedStripHF.Bits ^ mask);
-
-                    console.SetI2CPollingPause(false);
-
-                    ucOutPinsLedStripHF_Click(sender, e);
+                    try
+                    {
+                        NetworkIO.I2CWrite(1, 0x1d, 169, ucOutPinsLedStripHF.Bits ^ mask);
+                        ucOutPinsLedStripHF_Click(sender, e);
+                    }
+                    finally
+                    {
+                        console.SetI2CPollingPause(false);
+                    }
                 }
             }
         }
